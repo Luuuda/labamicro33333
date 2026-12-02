@@ -1,0 +1,78 @@
+# ЛР10: інфраструктура ЛР9 (nginx + 3 екземпляри) + Amazon CloudWatch у LocalStack.
+# Запуск:   docker compose -f lab10/docker-compose.yml up -d --build
+# Аналіз:   docker compose -f lab10/docker-compose.yml run --rm tools <команда>
+# Потрібна змінна оточення LOCALSTACK_AUTH_TOKEN.
+
+x-app: &app
+  build: ./app
+  image: lab10-catalog:1.0
+  environment: &app-env
+    AWS_ENDPOINT_URL: http://localstack:4566
+    TABLE_NAME: Restaurants
+    METRICS_INTERVAL: "10"        # як часто публікувати метрики в CloudWatch, с
+  cpus: 0.5                       # обмежуємо кожен екземпляр, щоб було видно ефект балансування
+  depends_on:
+    localstack:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=2).status == 200 else 1)"]
+    interval: 5s
+    timeout: 3s
+    retries: 3
+    start_period: 10s
+  restart: unless-stopped
+
+services:
+  localstack:
+    image: localstack/localstack:latest
+    container_name: lab10-localstack
+    environment:
+      - LOCALSTACK_AUTH_TOKEN=${LOCALSTACK_AUTH_TOKEN}
+      - SERVICES=dynamodb,cloudwatch
+    healthcheck:
+      # перевіряємо саме DynamoDB (python є в образі LocalStack, curl — не гарантовано)
+      test: ["CMD", "python3", "-c", "import json,urllib.request,sys; sv=json.load(urllib.request.urlopen('http://localhost:4566/_localstack/health',timeout=3))['services']; sys.exit(0 if all(sv.get(x) in ('available','running') for x in ('dynamodb','cloudwatch')) else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  app1:
+    <<: *app
+    container_name: lab10-app1
+    environment: {<<: *app-env, INSTANCE_ID: app1}
+    ports:
+      - "8001:8000"               # прямий доступ до одного екземпляра (для порівняння без балансування)
+
+  app2:
+    <<: *app
+    container_name: lab10-app2
+    environment: {<<: *app-env, INSTANCE_ID: app2}
+
+  app3:
+    <<: *app
+    container_name: lab10-app3
+    environment: {<<: *app-env, INSTANCE_ID: app3}
+
+  nginx:
+    image: nginx:1.28-alpine
+    container_name: lab10-nginx
+    ports:
+      - "8088:80"                 # єдина точка входу
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - app1
+      - app2
+      - app3
+
+  # інструменти аналізу: CloudWatch API, Alarm-и, графіки (запускаються на вимогу)
+  tools:
+    build: ./tools
+    image: lab10-tools:1.0
+    profiles: ["tools"]
+    volumes:
+      - ./out:/out
+    depends_on:
+      localstack:
+        condition: service_healthy

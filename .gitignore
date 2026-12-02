@@ -48,3 +48,4 @@ __pycache__/
 *.pyc
 lab9/app/__pycache__/
 lab9/r.json
+lab10/app/__pycache__/
